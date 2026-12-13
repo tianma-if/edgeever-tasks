@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   addCalendarDays,
   addCalendarMonths,
+  collectDueReminders,
   compareTasks,
   countTasksByDate,
   countTasksForView,
@@ -465,5 +466,107 @@ describe("recurrence and views", () => {
     expect(countTasksForView(tasks, query, "done", today)).toBe(1);
     expect(countTasksForView(tasks, query, "all", today)).toBe(3);
     expect(filterTasks(tasks, { view: "done", onDate: today }, today)).toHaveLength(0);
+  });
+
+  test("parses and round-trips due times and reminder fields", () => {
+    const line = "- [ ] Submit weekly report [priority:: high] [due:: 2026-12-15 18:00] [remind:: 2026-12-15 17:45]";
+    const parsed = parseTaskLine(line, { noteId: "note-1", lineNumber: 3 });
+    expect(parsed).toMatchObject({
+      description: "Submit weekly report",
+      due: "2026-12-15",
+      dueTime: "18:00",
+      dueAt: "2026-12-15 18:00",
+      remind: "2026-12-15 17:45",
+      remindDate: "2026-12-15",
+      remindTime: "17:45",
+    });
+    expect(formatTaskLine(parsed, { taskFormat: "dataview" })).toBe(line);
+
+    const beforeDue = new Date(2026, 11, 15, 17, 30, 0).getTime();
+    const afterDue = new Date(2026, 11, 15, 18, 5, 0).getTime();
+    expect(taskDueCategory(parsed, "2026-12-15", beforeDue)).toBe("today");
+    expect(taskDueCategory(parsed, "2026-12-15", afterDue)).toBe("overdue");
+  });
+
+  test("collects due and snoozed reminders without refiring sent triggers", () => {
+    const task = parseTaskLine("- [ ] Call client [due:: 2026-12-15 10:00] [remind:: 2026-12-15 09:45]", {
+      noteId: "note-1",
+      lineNumber: 2,
+    });
+    const doneTask = parseTaskLine("- [x] Done [remind:: 2026-12-15 09:00]", { noteId: "note-1", lineNumber: 3 });
+    const nowMs = new Date(2026, 11, 15, 9, 50, 0).getTime();
+
+    const first = collectDueReminders([task, doneTask], { nowMs });
+    expect(first).toHaveLength(1);
+    expect(first[0].task.description).toBe("Call client");
+
+    const second = collectDueReminders([task, doneTask], {
+      nowMs,
+      fired: { [first[0].triggerKey]: nowMs },
+    });
+    expect(second).toHaveLength(0);
+
+    const snoozeUntil = nowMs + 15 * 60 * 1000;
+    const snoozed = collectDueReminders([task], {
+      nowMs: snoozeUntil + 1000,
+      fired: { [first[0].triggerKey]: nowMs },
+      snoozed: { [first[0].reminderKey]: snoozeUntil },
+    });
+    expect(snoozed).toHaveLength(1);
+    expect(snoozed[0].isSnoozed).toBe(true);
+  });
+
+  test("registers sidebar badge, editor hooks, and updates badge after scanning", async () => {
+    const sidebarUpdates = [];
+    let sidebarDisposed = false;
+    const editorActions = [];
+    const inlineFieldActions = [];
+    const queries = [];
+    const context = {
+      ui: {
+        panels: { register: () => () => {}, open: async () => {} },
+        sidebar: {
+          registerItem: (item) => {
+            sidebarUpdates.push({ type: "register", ...item });
+            return {
+              update: (patch) => sidebarUpdates.push({ type: "update", ...patch }),
+              dispose: () => { sidebarDisposed = true; },
+            };
+          },
+        },
+        showNotice: () => {},
+      },
+      commands: { register: () => () => {} },
+      events: { on: () => () => {} },
+      editor: {
+        insertAtCursor: async () => {},
+        getDocument: async () => null,
+        getSelection: async () => null,
+        registerAction: (action) => { editorActions.push(action); return () => {}; },
+        registerInlineFieldAction: (action) => { inlineFieldActions.push(action); return () => {}; },
+      },
+      notes: {
+        queryContent: async (query) => {
+          queries.push(query);
+          return {
+            notes: [note({ contentMarkdown: "- [ ] Overdue [due:: 2020-01-01]\n- [ ] Open task" })],
+            totalCount: 1,
+            nextOffset: null,
+          };
+        },
+      },
+    };
+
+    const deactivate = taskPlugin.activate(context);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    expect(queries[0]).toMatchObject({ hasTaskItems: true });
+    expect(sidebarUpdates[0]).toMatchObject({ type: "register", id: "tasks", icon: "list-todo" });
+    expect(sidebarUpdates[sidebarUpdates.length - 1]).toMatchObject({ type: "update", badge: 1, badgeTone: "danger" });
+    expect(editorActions[0]).toMatchObject({ id: "edit-task", scope: "task-item", icon: "calendar-clock" });
+    expect(inlineFieldActions[0].keys).toContain("remind");
+
+    deactivate();
+    expect(sidebarDisposed).toBe(true);
   });
 });

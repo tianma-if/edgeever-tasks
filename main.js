@@ -36,6 +36,11 @@ const MONTH_INDEX = {
 };
 const DISPLAY_LIMIT = 500;
 const DASHBOARD_STATE_KEY = "dashboard-state";
+const REMINDER_FIRED_KEY = "reminder-fired";
+const REMINDER_SNOOZED_KEY = "reminder-snoozed";
+const REMINDER_LOOKBACK_MS = 24 * 60 * 60 * 1000;
+const REMINDER_MAX_FIRED = 500;
+const REMINDER_SNOOZE_MS = 15 * 60 * 1000;
 const DEFAULT_SETTINGS = {
   globalFilter: "",
   setDoneDate: true,
@@ -53,6 +58,7 @@ const DEFAULT_DASHBOARD_STATE = {
 };
 const VIEWS = ["today", "overdue", "week", "inbox", "open", "recurring", "done", "cancelled", "all"];
 const DATE_TOKEN = "\\d{4}-\\d{2}-\\d{2}";
+const DATETIME_TOKEN = "\\d{4}-\\d{2}-\\d{2}(?:[ T]\\d{2}:\\d{2})?";
 const SIGNIFIER_LOOKAHEAD = `(?=\\s+(?:🛫|⏳|📅|✅|➕|❌|⛔|🆔|🏁|[\\[(])(?:\\s|$)|$)`;
 const DATAVIEW_DATE_FIELDS = {
   start: "start",
@@ -135,9 +141,26 @@ const copy = {
       status: "Status",
       priority: "Priority",
       due: "Due",
+      dueTime: "Due time",
+      remind: "Reminder",
+      remindPresets: {
+        none: "No reminder",
+        atDue: "At due time",
+        m15: "15 minutes before",
+        h1: "1 hour before",
+        d1: "1 day before",
+        custom: "Custom time",
+      },
       scheduled: "Scheduled",
       start: "Start",
       recurrence: "Recurrence",
+    },
+    notifications: {
+      title: "EdgeEver Task Reminder",
+      dueSuffix: (due) => ` (Due ${due})`,
+      openNote: "Open note",
+      snooze15m: "Snooze 15m",
+      enable: "Enable notifications",
     },
     dateShortcuts: { today: "Today", tomorrow: "Tomorrow", nextWeek: "Next week", clear: "Clear" },
     calendar: "Calendar",
@@ -224,9 +247,26 @@ const copy = {
       status: "状态",
       priority: "优先级",
       due: "截止",
+      dueTime: "截止时间",
+      remind: "提醒",
+      remindPresets: {
+        none: "不提醒",
+        atDue: "到截止时间提醒",
+        m15: "提前 15 分钟",
+        h1: "提前 1 小时",
+        d1: "提前 1 天",
+        custom: "自定义时间",
+      },
       scheduled: "计划",
       start: "开始",
       recurrence: "重复",
+    },
+    notifications: {
+      title: "EdgeEver 待办提醒",
+      dueSuffix: (due) => `（截止 ${due}）`,
+      openNote: "打开笔记",
+      snooze15m: "15 分钟后提醒",
+      enable: "开启通知",
     },
     dateShortcuts: { today: "今天", tomorrow: "明天", nextWeek: "下周", clear: "清除" },
     calendar: "日历",
@@ -276,7 +316,32 @@ const copy = {
     untitled: "無題",
     groups: { none: "グループ化しない", due: "期限", priority: "優先度", note: "ノート", heading: "見出し", overdue: "期限切れ", today: "今日", week: "今週", later: "それ以降" },
     statuses: { todo: "未着手", in_progress: "進行中", done: "完了", cancelled: "キャンセル" },
-    fields: { description: "内容", status: "状態", priority: "優先度", due: "期限", scheduled: "予定日", start: "開始日", recurrence: "繰り返し" },
+    fields: {
+      description: "内容",
+      status: "状態",
+      priority: "優先度",
+      due: "期限",
+      dueTime: "期限時刻",
+      remind: "リマインダー",
+      remindPresets: {
+        none: "なし",
+        atDue: "期限時刻に通知",
+        m15: "15分前",
+        h1: "1時間前",
+        d1: "1日前",
+        custom: "カスタム時刻",
+      },
+      scheduled: "予定日",
+      start: "開始日",
+      recurrence: "繰り返し",
+    },
+    notifications: {
+      title: "EdgeEver タスクリマインダー",
+      dueSuffix: (due) => `（期限 ${due}）`,
+      openNote: "ノートを開く",
+      snooze15m: "15分後に再通知",
+      enable: "通知を有効化",
+    },
     dateShortcuts: { today: "今日", tomorrow: "明日", nextWeek: "来週", clear: "クリア" },
     calendar: "カレンダー",
     previousMonth: "前の月",
@@ -322,6 +387,46 @@ export const addCalendarDays = (dateKey, days) => {
 };
 
 export const isDateKey = (value) => Boolean(parseLocalDate(value));
+
+export const splitDateTime = (raw) => {
+  const match = /^(\d{4}-\d{2}-\d{2})(?:[ T](\d{2}):(\d{2}))?$/u.exec(String(raw ?? "").trim());
+  if (!match) return null;
+  const date = match[1];
+  if (!parseLocalDate(date)) return null;
+  if (match[2] === undefined) return { date, time: null, raw: date };
+  const hours = Number(match[2]);
+  const minutes = Number(match[3]);
+  if (hours > 23 || minutes > 59) return null;
+  const time = `${match[2]}:${match[3]}`;
+  return { date, time, raw: `${date} ${time}` };
+};
+
+export const formatDateTimeValue = (date, time) => {
+  const trimmedDate = String(date ?? "").trim();
+  if (!isDateKey(trimmedDate)) return null;
+  const trimmedTime = String(time ?? "").trim();
+  if (!trimmedTime) return trimmedDate;
+  const parsed = splitDateTime(`${trimmedDate} ${trimmedTime}`);
+  return parsed ? parsed.raw : trimmedDate;
+};
+
+export const parseDateTimeMs = (dateKey, time = null, defaultTime = "09:00") => {
+  const date = parseLocalDate(dateKey);
+  if (!date) return null;
+  const effectiveTime = time || defaultTime;
+  const match = /^(\d{2}):(\d{2})$/u.exec(effectiveTime ?? "");
+  if (!match) return date.getTime();
+  date.setHours(Number(match[1]), Number(match[2]), 0, 0);
+  return date.getTime();
+};
+
+export const formatLocalDateTimeFromMs = (ms) => {
+  const date = new Date(ms);
+  if (Number.isNaN(date.getTime())) return null;
+  const hh = String(date.getHours()).padStart(2, "0");
+  const mm = String(date.getMinutes()).padStart(2, "0");
+  return `${localDateKey(date)} ${hh}:${mm}`;
+};
 
 export const monthKeyFromDate = (dateKey) => {
   const date = parseLocalDate(dateKey);
@@ -557,11 +662,23 @@ export const shiftTaskDates = (task, today = localDateKey()) => {
   const nextReference = nextRecurrenceDate(base, rule);
   if (!nextReference) return null;
   const delta = diffDays(reference, nextReference);
-  return {
-    due: task.due ? addCalendarDays(task.due, delta) : null,
+  const nextDue = task.due ? addCalendarDays(task.due, delta) : null;
+  const shifted = {
+    due: nextDue,
     scheduled: task.scheduled ? addCalendarDays(task.scheduled, delta) : null,
     start: task.start ? addCalendarDays(task.start, delta) : null,
   };
+  if (nextDue && task.dueTime) {
+    shifted.dueTime = task.dueTime;
+    shifted.dueAt = formatDateTimeValue(nextDue, task.dueTime);
+  }
+  if (task.remindDate) {
+    const nextRemindDate = addCalendarDays(task.remindDate, delta);
+    shifted.remindDate = nextRemindDate;
+    shifted.remindTime = nextRemindDate ? (task.remindTime ?? null) : null;
+    shifted.remind = nextRemindDate ? formatDateTimeValue(nextRemindDate, task.remindTime) : null;
+  }
+  return shifted;
 };
 
 const takeDataviewField = (rest, key) => takeMatch(
@@ -575,10 +692,13 @@ const extractMetadata = (body) => {
   rest = blockLink.body;
   const dataview = {};
   for (const [name, key] of Object.entries(DATAVIEW_DATE_FIELDS)) {
-    const taken = takeMatch(rest, new RegExp(`\\s*[\\[(]${key}::\\s*(${DATE_TOKEN})[\\])]`, "iu"));
+    const token = name === "due" ? DATETIME_TOKEN : DATE_TOKEN;
+    const taken = takeMatch(rest, new RegExp(`\\s*[\\[(]${key}::\\s*(${token})[\\])]`, "iu"));
     rest = taken.body;
     dataview[name] = taken.value;
   }
+  const dataviewRemind = takeMatch(rest, new RegExp(`\\s*[\\[(]remind::\\s*(${DATETIME_TOKEN})[\\])]`, "iu"));
+  rest = dataviewRemind.body;
   const dataviewRepeat = takeDataviewField(rest, "repeat");
   rest = dataviewRepeat.body;
   const dataviewId = takeDataviewField(rest, "id");
@@ -591,7 +711,8 @@ const extractMetadata = (body) => {
   rest = dataviewPriority.body;
   const dates = {};
   for (const [name, marker] of Object.entries(DATE_MARKERS)) {
-    const taken = takeMatch(rest, new RegExp(`\\s*${marker}\\s*(${DATE_TOKEN})`, "u"));
+    const token = name === "due" ? DATETIME_TOKEN : DATE_TOKEN;
+    const taken = takeMatch(rest, new RegExp(`\\s*${marker}\\s*(${token})`, "u"));
     rest = taken.body;
     dates[name] = taken.value;
   }
@@ -613,11 +734,18 @@ const extractMetadata = (body) => {
   const priority = (priorityName && PRIORITY_BY_NAME[priorityName])
     || (emojiPriority ? { rank: emojiPriority[1], name: emojiPriority[2], marker: emojiPriority[0] } : null);
   const tags = [...rest.matchAll(/(?<!\S)#([^\s#]+)/gu)].map((match) => `#${match[1]}`);
+  const parsedDue = splitDateTime(dataview.due ?? dates.due);
+  const parsedRemind = splitDateTime(dataviewRemind.value);
   return {
     description: rest.replace(/\s+/gu, " ").trim() || body.trim(),
     start: dataview.start ?? dates.start,
     scheduled: dataview.scheduled ?? dates.scheduled,
-    due: dataview.due ?? dates.due,
+    due: parsedDue?.date ?? null,
+    dueTime: parsedDue?.time ?? null,
+    dueAt: parsedDue?.raw ?? null,
+    remind: parsedRemind?.raw ?? null,
+    remindDate: parsedRemind?.date ?? null,
+    remindTime: parsedRemind?.time ?? null,
     completedDate: dataview.completed ?? dates.completed,
     created: dataview.created ?? dates.created,
     cancelledDate: dataview.cancelled ?? dates.cancelled ?? legacyCancelled.value,
@@ -636,13 +764,18 @@ const dataviewField = (key, value) => `[${key}:: ${value}]`;
 export const formatTaskBody = (task, options = {}) => {
   const format = options.taskFormat === "emoji" ? "emoji" : "dataview";
   const chunks = [task.description?.trim() ?? ""];
+  const dueValue = task.due ? formatDateTimeValue(task.due, task.dueTime) : null;
+  const remindValue = task.remind
+    ? (splitDateTime(task.remind)?.raw ?? null)
+    : (task.remindDate ? formatDateTimeValue(task.remindDate, task.remindTime) : null);
   if (format === "dataview") {
     if (task.priority?.name) chunks.push(dataviewField("priority", task.priority.name));
     if (task.recurrence) chunks.push(dataviewField("repeat", task.recurrence));
     if (task.created) chunks.push(dataviewField("created", task.created));
     if (task.start) chunks.push(dataviewField("start", task.start));
     if (task.scheduled) chunks.push(dataviewField("scheduled", task.scheduled));
-    if (task.due) chunks.push(dataviewField("due", task.due));
+    if (dueValue) chunks.push(dataviewField("due", dueValue));
+    if (remindValue) chunks.push(dataviewField("remind", remindValue));
     if (task.completedDate) chunks.push(dataviewField("completion", task.completedDate));
     if (task.cancelledDate) chunks.push(dataviewField("cancelled", task.cancelledDate));
     if (task.id) chunks.push(dataviewField("id", task.id));
@@ -654,7 +787,8 @@ export const formatTaskBody = (task, options = {}) => {
     if (task.created) chunks.push(`${DATE_MARKERS.created} ${task.created}`);
     if (task.start) chunks.push(`${DATE_MARKERS.start} ${task.start}`);
     if (task.scheduled) chunks.push(`${DATE_MARKERS.scheduled} ${task.scheduled}`);
-    if (task.due) chunks.push(`${DATE_MARKERS.due} ${task.due}`);
+    if (dueValue) chunks.push(`${DATE_MARKERS.due} ${dueValue}`);
+    if (remindValue) chunks.push(dataviewField("remind", remindValue));
     if (task.completedDate) chunks.push(`${DATE_MARKERS.completed} ${task.completedDate}`);
     if (task.cancelledDate) chunks.push(`${DATE_MARKERS.cancelled} ${task.cancelledDate}`);
     if (task.id) chunks.push(`${ID_MARKER} ${task.id}`);
@@ -866,7 +1000,7 @@ export const scanAllTasks = async (context, options = {}) => {
   const tasks = [];
   let offset = 0;
   do {
-    const result = await context.notes.queryContent({ sort: "updated-desc", limit: 200, offset });
+    const result = await context.notes.queryContent({ hasTaskItems: true, sort: "updated-desc", limit: 200, offset });
     for (const note of result.notes) tasks.push(...parseTasksFromNote(note, options));
     if (result.nextOffset === null) break;
     offset = result.nextOffset;
@@ -898,18 +1032,61 @@ export const removeNoteFromTaskIndex = (index, noteId) => {
 
 export const flattenTaskIndex = (index) => [...index.values()].flat();
 
-export const taskDueCategory = (task, today) => {
+export const taskDueCategory = (task, today, nowMs = Date.now()) => {
   if (!task.due) return "none";
-  if (task.due === today) return "today";
+  if (task.due === today) {
+    if (task.dueTime && task.status !== "done" && task.status !== "cancelled") {
+      const dueMs = parseDateTimeMs(task.due, task.dueTime);
+      if (dueMs !== null && dueMs < nowMs) return "overdue";
+    }
+    return "today";
+  }
   if (task.due > today) return "upcoming";
   if (task.status !== "done" && task.status !== "cancelled") return "overdue";
   return "past";
 };
 
+export const taskReminderKey = (task) => `${task.noteId}:${task.lineNumber}:${task.description}`;
+
+export const collectDueReminders = (tasks, options = {}) => {
+  const nowMs = options.nowMs ?? Date.now();
+  const fired = options.fired ?? {};
+  const snoozed = options.snoozed ?? {};
+  const lookbackMs = options.lookbackMs ?? REMINDER_LOOKBACK_MS;
+  const earliestAllowedMs = nowMs - lookbackMs;
+  const triggers = [];
+
+  for (const task of tasks) {
+    if (task.status === "done" || task.status === "cancelled") continue;
+    const key = taskReminderKey(task);
+    const snoozeUntil = snoozed[key];
+    if (typeof snoozeUntil === "number" && Number.isFinite(snoozeUntil)) {
+      if (snoozeUntil <= nowMs && snoozeUntil >= earliestAllowedMs) {
+        const triggerKey = `${key}@snooze:${snoozeUntil}`;
+        if (!(triggerKey in fired)) {
+          triggers.push({ task, reminderKey: key, triggerKey, triggerAtMs: snoozeUntil, isSnoozed: true });
+        }
+      }
+      continue;
+    }
+    if (!task.remindDate) continue;
+    const triggerAtMs = parseDateTimeMs(task.remindDate, task.remindTime, "09:00");
+    if (triggerAtMs === null || triggerAtMs > nowMs || triggerAtMs < earliestAllowedMs) continue;
+    const triggerKey = `${key}@${triggerAtMs}`;
+    if (triggerKey in fired) continue;
+    triggers.push({ task, reminderKey: key, triggerKey, triggerAtMs, isSnoozed: false });
+  }
+
+  triggers.sort((left, right) => left.triggerAtMs - right.triggerAtMs);
+  return triggers;
+};
+
 export const compareTasks = (left, right) => {
   const status = (STATUS_SORT[left.status] ?? 9) - (STATUS_SORT[right.status] ?? 9);
   if (status) return status;
-  if (left.due !== right.due) return (left.due ?? "9999-99-99").localeCompare(right.due ?? "9999-99-99");
+  const leftDue = left.dueAt ?? left.due ?? "9999-99-99";
+  const rightDue = right.dueAt ?? right.due ?? "9999-99-99";
+  if (leftDue !== rightDue) return leftDue.localeCompare(rightDue);
   const leftRank = left.priority?.rank ?? NONE_PRIORITY_RANK;
   const rightRank = right.priority?.rank ?? NONE_PRIORITY_RANK;
   if (leftRank !== rightRank) return rightRank - leftRank;
@@ -1022,13 +1199,19 @@ export const createTaskController = (context) => {
     loading: false,
     error: null,
     render: null,
+    listeners: new Set(),
     pendingMutations: new Map(),
     parseOptions() {
       return { globalFilter: controller.settings.globalFilter };
     },
+    onChange(listener) {
+      controller.listeners.add(listener);
+      return () => controller.listeners.delete(listener);
+    },
     publish() {
       controller.tasks = flattenTaskIndex(controller.index);
       controller.render?.();
+      for (const listener of controller.listeners) listener(controller.tasks);
     },
     replaceNote(note) {
       if (controller.loading) {
@@ -1073,12 +1256,14 @@ export const createTaskController = (context) => {
         if (generation === refreshGeneration) {
           controller.loading = false;
           controller.render?.();
+          for (const listener of controller.listeners) listener(controller.tasks);
         }
       }
     },
     dispose() {
       refreshGeneration += 1;
       controller.render = null;
+      controller.listeners.clear();
       controller.pendingMutations.clear();
     },
   };
@@ -1391,15 +1576,28 @@ const mountDashboard = (container, context, controller, mountContext) => {
     return isDateKey(state.onDate) ? text.emptyOnDate : text.empty;
   };
 
+  let notificationPermission = "unsupported";
+  if (typeof context.ui?.notifications?.permission === "function") {
+    void context.ui.notifications.permission().then((permission) => {
+      notificationPermission = permission;
+      render();
+    }).catch(() => {});
+  }
+
   const publishChrome = (visible, today) => {
     if (!hasShell) return;
+    const headerActions = [];
+    if (notificationPermission === "default" && typeof context.ui?.notifications?.requestPermission === "function") {
+      headerActions.push({ id: "enable-notifications", label: text.notifications.enable });
+    }
+    headerActions.push({ id: "refresh", label: text.refresh });
     mountContext.shell.set({
       header: {
         title: text.panelTitle,
         description: visible.length > DISPLAY_LIMIT
           ? text.truncated(DISPLAY_LIMIT, visible.length)
           : text.summary(visible.length, controller.tasks.length),
-        actions: [{ id: "refresh", label: text.refresh }],
+        actions: headerActions,
       },
       toolbar: [
         {
@@ -1436,6 +1634,12 @@ const mountDashboard = (container, context, controller, mountContext) => {
       empty: null,
       onAction(id) {
         if (id === "refresh") void controller.refresh();
+        if (id === "enable-notifications" && typeof context.ui?.notifications?.requestPermission === "function") {
+          void context.ui.notifications.requestPermission().then((permission) => {
+            notificationPermission = permission;
+            render();
+          }).catch(() => {});
+        }
       },
       onChange(key, value) {
         if (key === "view" && VIEWS.includes(value)) {
@@ -1541,8 +1745,13 @@ const mountDashboard = (container, context, controller, mountContext) => {
         if (task.due) {
           const due = document.createElement("span");
           due.className = taskDueCategory(task, today) === "overdue" ? "is-overdue" : "";
-          due.textContent = `${text.fields.due} ${task.due}`;
+          due.textContent = `${text.fields.due} ${task.dueAt ?? task.due}`;
           metadata.append(due);
+        }
+        if (task.remind) {
+          const remind = document.createElement("span");
+          remind.textContent = `${text.fields.remind} ${task.remind}`;
+          metadata.append(remind);
         }
         if (task.scheduled) {
           const scheduled = document.createElement("span");
@@ -1666,11 +1875,64 @@ const fieldBlock = (labelText, control) => {
   return label;
 };
 
+const REMIND_PRESET_OFFSETS = {
+  "at-due": 0,
+  "15m": 15 * 60 * 1000,
+  "1h": 60 * 60 * 1000,
+  "1d": 24 * 60 * 60 * 1000,
+};
+
+const detectRemindPreset = (task) => {
+  if (!task?.remindDate) return "none";
+  if (task.due) {
+    const dueMs = parseDateTimeMs(task.due, task.dueTime, "09:00");
+    const remindMs = parseDateTimeMs(task.remindDate, task.remindTime, "09:00");
+    if (dueMs !== null && remindMs !== null) {
+      const diff = dueMs - remindMs;
+      for (const [preset, offsetMs] of Object.entries(REMIND_PRESET_OFFSETS)) {
+        if (diff === offsetMs) return preset;
+      }
+    }
+  }
+  return "custom";
+};
+
+const resolveRemindFromForm = (form) => {
+  const preset = form.remindPreset.value;
+  if (preset === "none") return { remind: null, remindDate: null, remindTime: null };
+  if (preset === "custom") {
+    const remindDate = form.remindDate.value || null;
+    if (!remindDate) return { remind: null, remindDate: null, remindTime: null };
+    const remindTime = form.remindTime.value || "09:00";
+    return {
+      remindDate,
+      remindTime,
+      remind: formatDateTimeValue(remindDate, remindTime),
+    };
+  }
+  const offsetMs = REMIND_PRESET_OFFSETS[preset];
+  const dueDate = form.due.value || null;
+  if (!dueDate || offsetMs === undefined) return { remind: null, remindDate: null, remindTime: null };
+  const dueMs = parseDateTimeMs(dueDate, form.dueTime.value || null, "09:00");
+  if (dueMs === null) return { remind: null, remindDate: null, remindTime: null };
+  const raw = formatLocalDateTimeFromMs(dueMs - offsetMs);
+  const parsed = splitDateTime(raw);
+  return {
+    remind: parsed?.raw ?? null,
+    remindDate: parsed?.date ?? null,
+    remindTime: parsed?.time ?? null,
+  };
+};
+
 const fillTaskForm = (form, task) => {
   form.description.value = task?.description ?? "";
   form.status.value = task?.status ?? "todo";
   form.priority.value = task?.priority?.name ?? "none";
   form.due.value = task?.due ?? "";
+  form.dueTime.value = task?.dueTime ?? "";
+  form.remindPreset.value = detectRemindPreset(task);
+  form.remindDate.value = task?.remindDate ?? task?.due ?? "";
+  form.remindTime.value = task?.remindTime ?? task?.dueTime ?? "09:00";
   form.scheduled.value = task?.scheduled ?? "";
   form.start.value = task?.start ?? "";
   form.recurrence.value = task?.recurrence ?? "";
@@ -1679,12 +1941,18 @@ const fillTaskForm = (form, task) => {
 const readTaskForm = (form, base = {}) => {
   const priorityName = form.priority.value;
   const priority = PRIORITIES.find(([, , name]) => name === priorityName);
+  const due = form.due.value || null;
+  const dueTime = due && form.dueTime.value ? form.dueTime.value : null;
+  const remind = resolveRemindFromForm(form);
   return {
     ...base,
     description: form.description.value.trim(),
     status: form.status.value,
     priority: priority ? { rank: priority[1], name: priority[2], marker: priority[0] } : null,
-    due: form.due.value || null,
+    due,
+    dueTime,
+    dueAt: due ? formatDateTimeValue(due, dueTime) : null,
+    ...remind,
     scheduled: form.scheduled.value || null,
     start: form.start.value || null,
     recurrence: form.recurrence.value.trim() || null,
@@ -1712,6 +1980,22 @@ const mountEditor = (container, context, controller, mountContext) => {
   for (const [, , name] of PRIORITIES) priority.append(createOption(name, text.priorities[name]));
   const due = document.createElement("input");
   due.type = "date";
+  const dueTime = document.createElement("input");
+  dueTime.type = "time";
+  dueTime.setAttribute("aria-label", text.fields.dueTime);
+  const remindPreset = document.createElement("select");
+  for (const [value, label] of [
+    ["none", text.fields.remindPresets.none],
+    ["at-due", text.fields.remindPresets.atDue],
+    ["15m", text.fields.remindPresets.m15],
+    ["1h", text.fields.remindPresets.h1],
+    ["1d", text.fields.remindPresets.d1],
+    ["custom", text.fields.remindPresets.custom],
+  ]) remindPreset.append(createOption(value, label));
+  const remindDate = document.createElement("input");
+  remindDate.type = "date";
+  const remindTime = document.createElement("input");
+  remindTime.type = "time";
   const scheduled = document.createElement("input");
   scheduled.type = "date";
   const start = document.createElement("input");
@@ -1719,13 +2003,13 @@ const mountEditor = (container, context, controller, mountContext) => {
   const recurrence = document.createElement("input");
   recurrence.type = "text";
   recurrence.placeholder = "every week";
-  const form = { description, status, priority, due, scheduled, start, recurrence };
+  const form = { description, status, priority, due, dueTime, remindPreset, remindDate, remindTime, scheduled, start, recurrence };
   fillTaskForm(form, parsed);
 
-  const dateRow = (input) => {
+  const dateRow = (input, extraControls = [], onClearExtra = null) => {
     const wrap = document.createElement("div");
     wrap.className = "edgeever-tasks-edit__date";
-    wrap.append(input);
+    wrap.append(input, ...extraControls);
     const shortcuts = [
       ["today", 0],
       ["tomorrow", 1],
@@ -1747,10 +2031,29 @@ const mountEditor = (container, context, controller, mountContext) => {
     clear.textContent = text.dateShortcuts.clear;
     clear.addEventListener("click", () => {
       input.value = "";
+      onClearExtra?.();
     });
     wrap.append(clear);
     return wrap;
   };
+
+  const remindCustomRow = document.createElement("div");
+  remindCustomRow.className = "edgeever-tasks-edit__date";
+  remindCustomRow.append(remindDate, remindTime);
+  const syncRemindVisibility = () => {
+    remindCustomRow.hidden = remindPreset.value !== "custom";
+  };
+  remindPreset.addEventListener("change", () => {
+    if (remindPreset.value === "custom" && !remindDate.value) {
+      remindDate.value = due.value || localDateKey();
+      if (!remindTime.value) remindTime.value = dueTime.value || "09:00";
+    }
+    syncRemindVisibility();
+  });
+  syncRemindVisibility();
+  const remindWrap = document.createElement("div");
+  remindWrap.className = "edgeever-tasks-edit__remind";
+  remindWrap.append(remindPreset, remindCustomRow);
 
   const hints = document.createElement("div");
   hints.className = "edgeever-tasks-edit__hints";
@@ -1783,7 +2086,8 @@ const mountEditor = (container, context, controller, mountContext) => {
       fieldBlock(text.fields.description, description),
       fieldBlock(text.fields.status, status),
       fieldBlock(text.fields.priority, priority),
-      fieldBlock(text.fields.due, dateRow(due)),
+      fieldBlock(text.fields.due, dateRow(due, [dueTime], () => { dueTime.value = ""; })),
+      fieldBlock(text.fields.remind, remindWrap),
       fieldBlock(text.fields.scheduled, dateRow(scheduled)),
       fieldBlock(text.fields.start, dateRow(start)),
       fieldBlock(text.fields.recurrence, recurrence),
@@ -1796,7 +2100,8 @@ const mountEditor = (container, context, controller, mountContext) => {
       fieldBlock(text.fields.description, description),
       fieldBlock(text.fields.status, status),
       fieldBlock(text.fields.priority, priority),
-      fieldBlock(text.fields.due, dateRow(due)),
+      fieldBlock(text.fields.due, dateRow(due, [dueTime], () => { dueTime.value = ""; })),
+      fieldBlock(text.fields.remind, remindWrap),
       fieldBlock(text.fields.scheduled, dateRow(scheduled)),
       fieldBlock(text.fields.start, dateRow(start)),
       fieldBlock(text.fields.recurrence, recurrence),
@@ -1898,10 +2203,123 @@ const findTaskAtCursor = async (context, options) => {
   return task ? { ...task, noteId: document.noteId } : { mode: "create", noteId: document.noteId };
 };
 
+const sanitizeTimestampMap = (value) => {
+  if (!value || typeof value !== "object") return {};
+  const clean = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (typeof entry === "number" && Number.isFinite(entry)) clean[key] = entry;
+  }
+  return clean;
+};
+
+const startReminderMonitor = (context, controller, text) => {
+  if (typeof context.ui?.notifications?.send !== "function") return () => {};
+  let disposed = false;
+  let fired = {};
+  let snoozed = {};
+  let stateReady = false;
+
+  const persistFired = () => {
+    const entries = Object.entries(fired);
+    if (entries.length > REMINDER_MAX_FIRED) {
+      entries.sort((left, right) => left[1] - right[1]);
+      fired = Object.fromEntries(entries.slice(entries.length - REMINDER_MAX_FIRED));
+    }
+    void context.storage?.set(REMINDER_FIRED_KEY, fired).catch(() => {});
+  };
+
+  const persistSnoozed = () => {
+    void context.storage?.set(REMINDER_SNOOZED_KEY, snoozed).catch(() => {});
+  };
+
+  const checkReminders = () => {
+    if (disposed || !stateReady) return;
+    const nowMs = Date.now();
+    const triggers = collectDueReminders(controller.tasks, { nowMs, fired, snoozed });
+    if (triggers.length === 0) return;
+
+    let snoozedChanged = false;
+    for (const trigger of triggers) {
+      fired[trigger.triggerKey] = nowMs;
+      if (trigger.isSnoozed && trigger.reminderKey in snoozed) {
+        delete snoozed[trigger.reminderKey];
+        snoozedChanged = true;
+      }
+      const dueLabel = trigger.task.dueAt ?? trigger.task.due;
+      const body = `${trigger.task.description || text.untitled}${dueLabel ? text.notifications.dueSuffix(dueLabel) : ""}`;
+      void context.ui.notifications.send({
+        title: text.notifications.title,
+        body,
+        subtitle: dueLabel ? `${text.fields.due} ${dueLabel}` : undefined,
+        noteId: trigger.task.noteId,
+        actions: [
+          { id: "open", label: text.notifications.openNote, variant: "primary" },
+          { id: "snooze", label: text.notifications.snooze15m },
+        ],
+        onClick: () => openTaskNote(context, trigger.task),
+        onAction: (actionId) => {
+          if (actionId === "open") return openTaskNote(context, trigger.task);
+          if (actionId === "snooze") {
+            snoozed[trigger.reminderKey] = Date.now() + REMINDER_SNOOZE_MS;
+            persistSnoozed();
+          }
+        },
+      }).catch(() => {});
+    }
+    persistFired();
+    if (snoozedChanged) persistSnoozed();
+  };
+
+  void Promise.all([
+    context.storage?.get(REMINDER_FIRED_KEY).catch(() => null),
+    context.storage?.get(REMINDER_SNOOZED_KEY).catch(() => null),
+  ]).then(([storedFired, storedSnoozed]) => {
+    if (disposed) return;
+    fired = sanitizeTimestampMap(storedFired);
+    snoozed = sanitizeTimestampMap(storedSnoozed);
+    stateReady = true;
+    checkReminders();
+  });
+
+  const unsubController = controller.onChange(() => checkReminders());
+  const intervalId = typeof globalThis.setInterval === "function"
+    ? globalThis.setInterval(checkReminders, 30_000)
+    : null;
+  const onFocus = () => checkReminders();
+  const onVisibilityChange = () => {
+    if (globalThis.document?.visibilityState === "visible") checkReminders();
+  };
+  globalThis.window?.addEventListener?.("focus", onFocus);
+  globalThis.document?.addEventListener?.("visibilitychange", onVisibilityChange);
+
+  return () => {
+    disposed = true;
+    unsubController();
+    if (intervalId !== null && typeof globalThis.clearInterval === "function") {
+      globalThis.clearInterval(intervalId);
+    }
+    globalThis.window?.removeEventListener?.("focus", onFocus);
+    globalThis.document?.removeEventListener?.("visibilitychange", onVisibilityChange);
+  };
+};
+
 export default {
   activate(context) {
     const text = language();
     const controller = createTaskController(context);
+    const openCurrentTaskEditor = async () => {
+      try {
+        const found = await findTaskAtCursor(context, controller.parseOptions());
+        if (!found) {
+          context.ui.showNotice(text.editFailed);
+          return;
+        }
+        if (found.rawLine) await openEditPanel(context, { mode: "edit", task: snapshotTask(found) });
+        else await openEditPanel(context, { mode: "create" });
+      } catch {
+        context.ui.showNotice(text.editFailed);
+      }
+    };
     const disposeDashboard = context.ui.panels.register({
       id: "tasks",
       title: text.panelTitle,
@@ -1939,19 +2357,7 @@ export default {
       id: "create-or-edit",
       title: text.createOrEdit,
       listed: false,
-      async run() {
-        try {
-          const found = await findTaskAtCursor(context, controller.parseOptions());
-          if (!found) {
-            context.ui.showNotice(text.editFailed);
-            return;
-          }
-          if (found.rawLine) await openEditPanel(context, { mode: "edit", task: snapshotTask(found) });
-          else await openEditPanel(context, { mode: "create" });
-        } catch {
-          context.ui.showNotice(text.editFailed);
-        }
-      },
+      run: openCurrentTaskEditor,
     });
     const disposers = [
       disposeDashboard,
@@ -1959,9 +2365,64 @@ export default {
       disposeOpen,
       disposeInsert,
       disposeCreateOrEdit,
+    ];
+    if (typeof context.ui?.sidebar?.registerItem === "function") {
+      const sidebarHandle = context.ui.sidebar.registerItem({
+        id: "tasks",
+        label: text.panelTitle,
+        icon: "list-todo",
+        badge: null,
+        badgeTone: "default",
+        onClick: () => context.ui.panels.open("tasks"),
+      });
+      const updateSidebarBadge = (tasks) => {
+        const today = localDateKey();
+        const nowMs = Date.now();
+        let openCount = 0;
+        let overdueCount = 0;
+        for (const task of tasks) {
+          if (task.status !== "todo" && task.status !== "in_progress") continue;
+          openCount += 1;
+          if (taskDueCategory(task, today, nowMs) === "overdue") overdueCount += 1;
+        }
+        sidebarHandle.update({
+          badge: overdueCount > 0 ? overdueCount : openCount > 0 ? openCount : null,
+          badgeTone: overdueCount > 0 ? "danger" : "default",
+        });
+      };
+      disposers.push(
+        controller.onChange(updateSidebarBadge),
+        () => sidebarHandle.dispose(),
+      );
+    }
+    if (typeof context.editor?.registerAction === "function") {
+      disposers.push(
+        context.editor.registerAction({
+          id: "edit-task",
+          title: text.createOrEdit,
+          icon: "calendar-clock",
+          scope: "task-item",
+          run: openCurrentTaskEditor,
+        }),
+      );
+    }
+    if (typeof context.editor?.registerInlineFieldAction === "function") {
+      disposers.push(
+        context.editor.registerInlineFieldAction({
+          id: "task-fields",
+          keys: ["due", "remind", "scheduled", "start", "priority", "repeat"],
+          onClick: openCurrentTaskEditor,
+        }),
+      );
+    }
+    disposers.push(
+      startReminderMonitor(context, controller, text),
       context.events.on("note.created", ({ note }) => controller.replaceNote(note)),
       context.events.on("note.updated", ({ note }) => controller.replaceNote(note)),
       context.events.on("note.deleted", ({ noteId }) => controller.removeNote(noteId)),
+      context.events.on("workspace.synced", () => {
+        if (typeof context.notes?.queryContent === "function") void controller.refresh();
+      }),
       context.events.on("settings.changed", () => {
         const previous = controller.settings.globalFilter;
         void readPluginSettings(context).then((settings) => {
@@ -1969,7 +2430,10 @@ export default {
           if (settings.globalFilter !== previous) void controller.refresh();
         });
       }),
-    ];
+    );
+    if (typeof context.notes?.queryContent === "function") {
+      void controller.refresh();
+    }
     return () => {
       controller.dispose();
       for (const dispose of disposers.reverse()) dispose();

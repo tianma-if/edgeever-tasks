@@ -411,7 +411,11 @@
   align-items: center;
 }
 
-.edgeever-tasks-edit__date input { min-width: 160px; }
+.edgeever-tasks-edit__date input { min-width: 140px; }
+.edgeever-tasks-edit__remind {
+  display: grid;
+  gap: 8px;
+}
 .edgeever-tasks-edit__chip { min-height: 32px; }
 .edgeever-tasks-edit__error {
   margin: 0;
