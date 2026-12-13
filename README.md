@@ -17,7 +17,10 @@ EdgeEver Tasks keeps tasks inside ordinary notes while providing a unified cross
 - Dashboard views for today, overdue, this week, inbox, open, recurring, done, and cancelled tasks.
 - Sidebar month calendar marks days that have tasks and filters the list by date.
 - Filters by keyword, priority, and grouping (due date, priority, note, or heading).
-- Writes dates and other fields as quiet text, for example `[due:: 2026-09-10]`, and still reads Obsidian Tasks emoji lines.
+- Writes dates and other fields as quiet text, for example `[due:: 2026-09-10 18:00]` and `[remind:: 2026-09-10 17:45]`, and still reads Obsidian Tasks emoji lines.
+- Sends desktop/browser notifications and in-app reminder banners (with 15-minute snooze and jump-to-note actions) when task reminders come due.
+- Adds a sidebar **Tasks** entry with an open/overdue count badge while enabled, and removes it immediately when disabled.
+- Adds a quick-edit trigger on task items and inline field chips in the editor.
 - Completes a task with an optional done date and creates the next recurring occurrence.
 - Create or edit description, dates, priority, status, and recurrence from a dialog — from the dashboard or the current editor line.
 - Opens the source note from any dashboard row.
@@ -50,7 +53,7 @@ Tasks live in notes. The plugin only scans and updates those checklist lines; it
 
 ### Open the dashboard
 
-After the plugin is enabled, open **Tasks** from the plugin puzzle menu, or run **Open task dashboard**. The panel lists tasks from every note.
+After the plugin is enabled, open **Tasks** from the sidebar navigation item (with live open/overdue badge), the plugin puzzle menu, or run **Open task dashboard**. The panel lists tasks from every note.
 
 ### Create a task
 
@@ -62,7 +65,7 @@ Any of these works:
 
 Dates, priority, and recurrence are optional. A line with no date goes to **Inbox**. Recurring tasks need a due, scheduled, or start date so the plugin knows the next occurrence.
 
-In the EdgeEver editor, fields such as `[due:: 2026-09-10]` render as compact chips. Click a chip to edit the raw field. Markdown source still stores the text.
+In the EdgeEver editor, fields such as `[due:: 2026-09-10 18:00]` and `[remind:: 2026-09-10 17:45]` render as compact chips. Click a chip or the inline task clock button to open the edit dialog (Alt-click a chip to edit the raw field). Markdown source still stores the text.
 
 ### Work from the dashboard
 
@@ -87,7 +90,7 @@ In the EdgeEver editor, fields such as `[due:: 2026-09-10]` render as compact ch
 Fields sit on the same line, after the description. All of them are optional. Prefer the create/edit dialog if you do not want to type the markup.
 
 ```md
-- [ ] Draft announcement [priority:: highest] [due:: 2026-09-10]
+- [ ] Draft announcement [priority:: highest] [due:: 2026-09-10 18:00] [remind:: 2026-09-10 17:45]
 - [/] Review copy [repeat:: every week] [scheduled:: 2026-09-11]
 - [x] Publish release [completion:: 2026-09-11]
 - [-] Dropped approach [cancelled:: 2026-09-09]
@@ -97,11 +100,12 @@ The plugin writes `[key:: value]` by default. Parentheses such as `(due:: 2026-0
 
 ### Fields
 
-Dates use `YYYY-MM-DD`.
+Dates use `YYYY-MM-DD`; `[due:: …]` and `[remind:: …]` also accept `YYYY-MM-DD HH:mm`.
 
 | Field | Meaning | Example |
 | --- | --- | --- |
-| `[due:: …]` | Due date | `[due:: 2026-09-10]` |
+| `[due:: …]` | Due date or date & time | `[due:: 2026-09-10 18:00]` |
+| `[remind:: …]` | Reminder notification date & time | `[remind:: 2026-09-10 17:45]` |
 | `[scheduled:: …]` | Day you plan to work on it | `[scheduled:: 2026-09-11]` |
 | `[start:: …]` | Do not start before this day | `[start:: 2026-09-11]` |
 | `[completion:: …]` | Done date | `[completion:: 2026-09-11]` |

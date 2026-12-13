@@ -569,4 +569,26 @@ describe("recurrence and views", () => {
     deactivate();
     expect(sidebarDisposed).toBe(true);
   });
+
+  test("skips eager startup scanning on older hosts without sidebar or notification APIs", async () => {
+    let queryCalls = 0;
+    const deactivate = taskPlugin.activate({
+      ui: {
+        panels: { register: () => () => {}, open: async () => {} },
+        showNotice: () => {},
+      },
+      commands: { register: () => () => {} },
+      events: { on: () => () => {} },
+      editor: { insertAtCursor: async () => {}, getDocument: async () => null, getSelection: async () => null },
+      notes: {
+        queryContent: async () => {
+          queryCalls += 1;
+          return { notes: [], totalCount: 0, nextOffset: null };
+        },
+      },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(queryCalls).toBe(0);
+    deactivate();
+  });
 });

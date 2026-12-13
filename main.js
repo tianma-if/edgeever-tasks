@@ -2415,23 +2415,25 @@ export default {
         }),
       );
     }
+    const supportsBackgroundHostApis = typeof context.ui?.sidebar?.registerItem === "function"
+      || typeof context.ui?.notifications?.send === "function";
     disposers.push(
       startReminderMonitor(context, controller, text),
       context.events.on("note.created", ({ note }) => controller.replaceNote(note)),
       context.events.on("note.updated", ({ note }) => controller.replaceNote(note)),
       context.events.on("note.deleted", ({ noteId }) => controller.removeNote(noteId)),
       context.events.on("workspace.synced", () => {
-        if (typeof context.notes?.queryContent === "function") void controller.refresh();
+        if (controller.initialized && typeof context.notes?.queryContent === "function") void controller.refresh();
       }),
       context.events.on("settings.changed", () => {
         const previous = controller.settings.globalFilter;
         void readPluginSettings(context).then((settings) => {
           controller.settings = settings;
-          if (settings.globalFilter !== previous) void controller.refresh();
+          if (controller.initialized && settings.globalFilter !== previous) void controller.refresh();
         });
       }),
     );
-    if (typeof context.notes?.queryContent === "function") {
+    if (supportsBackgroundHostApis && typeof context.notes?.queryContent === "function") {
       void controller.refresh();
     }
     return () => {
